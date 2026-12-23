@@ -10,7 +10,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js";
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager, connectFirestoreEmulator,
-  collection, doc, query, where, onSnapshot, getDoc, setDoc, addDoc, updateDoc, deleteDoc,
+  collection, doc, query, where, onSnapshot, getDoc, getDocsFromServer, setDoc, addDoc, updateDoc, deleteDoc,
   arrayUnion, arrayRemove, deleteField, serverTimestamp, FieldPath, terminate, clearIndexedDbPersistence,
 } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js";
 
@@ -103,6 +103,11 @@ export function createFirebaseStore(config, { emulator = false } = {}) {
         const t = d.data({ serverTimestamps: "estimate" });
         return { id: d.id, ...t, createdAt: t.createdAt?.toMillis?.() || 0 };
       })), onError);
+    },
+    // Asks the server, so being offline is an error and not a total that is too low.
+    async getSpent(b, m) {
+      const s = await getDocsFromServer(query(txCol(b), where("month", "==", m)));
+      return s.docs.reduce((total, d) => total + d.data().amount, 0);
     },
     addTransaction: (b, t) => addDoc(txCol(b), {
       ...t, createdByEmail: me.email, createdByName: me.name, createdAt: serverTimestamp(),

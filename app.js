@@ -55,6 +55,12 @@ function save(promise) {
   });
 }
 
+// Display size is a setting of this phone, not of the account or the budget.
+const SIZE_MIN = 70;
+const savedSize = () => Math.min(100, Math.max(SIZE_MIN, Number(localStorage.getItem("ui-size")) || 100));
+const applySize = () => document.documentElement.style.setProperty("--ui", savedSize() / 100);
+applySize();
+
 // ---------- State ----------
 
 let store;
@@ -64,6 +70,9 @@ let budgetId = null;
 let month = thisMonth();
 let categories = null;  // { id: { name, amount, order } }
 let transactions = null;
+let analysisOpen = false;
+let pastMonths = {};         // "budgetId/YYYY-MM": { spent, planned }, for the analysis
+let pastError = false;
 let loadError = "";
 let stopBudgets = () => {};
 let stopMonth = () => {};
@@ -121,6 +130,7 @@ function watchMonth() {
   const a = store.watchMonth(budgetId, month, (c) => { categories = c; render(); }, fail);
   const b = store.watchTransactions(budgetId, month, (t) => { transactions = t; render(); }, fail);
   stopMonth = () => { a(); b(); };
+  if (analysisOpen) loadPastMonths();
   render();
 }
 
@@ -239,7 +249,11 @@ function homeScreen() {
       bar(spent, planned),
       h("div", { class: "pair num" },
         h("p", {}, h("span", { class: "small muted" }, "Actual"), h("b", {}, money(spent))),
-        h("p", {}, h("span", { class: "small muted" }, "Projected"), h("b", {}, money(planned))))),
+        h("p", {}, h("span", { class: "small muted" }, "Projected"), h("b", {}, money(planned)))),
+      (transactions.length > 0 || analysisOpen) && h("button", {
+        id: "analysis-toggle", class: "btn wide", type: "button", "aria-expanded": String(analysisOpen), onclick: toggleAnalysis,
+      }, analysisOpen ? "Hide analysis" : "Show analysis")),
+    analysisOpen && analysis(spent, planned),
     list.length + Object.keys(orphans).length > 0 && h("ul", { class: "list" },
       list.map((c) => {
         const used = spentBy[c.id] || 0;
@@ -265,6 +279,166 @@ function homeScreen() {
       h("p", {}, "Add your first category, such as Snack, and how much you plan to spend on it.")),
     actions,
   ];
+}
+
+// ---------- Analysis (opened from Home) ----------
+
+const HISTORY = 6;
+// The last six months up to today, moved only when an older or later month is open.
+function historyMonths() {
+  const now = thisMonth();
+  const end = month > now || month <= shiftMonth(now, -HISTORY) ? month : now;
+  return Array.from({ length: HISTORY }, (_, i) => shiftMonth(end, i - HISTORY + 1));
+}
+const shortMoney = (n) => `Rp ${n.toLocaleString("id-ID", { notation: "compact", maximumFractionDigits: 1 })}`;
+
+function toggleAnalysis() {
+  analysisOpen = !analysisOpen;
+  if (analysisOpen) {
+    pastMonths = {};
+    loadPastMonths();
+  }
+  render();
+  $("analysis-toggle")?.focus();
+}
+
+// Earlier months are read once each time the analysis opens, to keep database use low.
+async function loadPastMonths() {
+  const b = budgetId;
+  const cache = pastMonths;
+  const wanted = historyMonths().filter((m) => m !== month && !cache[`${b}/${m}`]);
+  pastError = false;
+  try {
+    await Promise.all(wanted.map(async (m) => {
+      const [plan, spent] = await Promise.all([store.getMonth(b, m), store.getSpent(b, m)]);
+      cache[`${b}/${m}`] = { spent, planned: sum(Object.values(plan).map((c) => c.amount)) };
+    }));
+  } catch (e) {
+    console.error(e);
+    pastError = true;
+  }
+  if (cache === pastMonths && b === budgetId) render();
+}
+
+function analysis(spent, planned) {
+  // Keeps this month right when the person moves on to another one.
+  pastMonths[`${budgetId}/${month}`] = { spent, planned };
+  return h("div", { id: "analysis" }, paceChart(spent, planned), shareChart(spent), monthsChart());
+}
+
+const chartCard = (title, ...body) => h("section", { class: "card" }, h("h2", {}, title), ...body);
+
+// Running total by day, against the month's budget.
+function paceChart(spent, planned) {
+  if (!spent) return chartCard("Spending through the month", h("p", { class: "small muted" }, "Nothing spent this month yet."));
+  const days = +lastDay(month).slice(8);
+  const today = ymd(new Date());
+  const lastSpent = Math.max(...transactions.map((t) => +t.date.slice(8)));
+  const end = month < thisMonth() ? days : month === thisMonth() ? Math.max(+today.slice(8), lastSpent) : lastSpent;
+
+  const byDay = Array(end + 1).fill(0);
+  for (const t of transactions) byDay[+t.date.slice(8)] += t.amount;
+  let running = 0;
+  const totals = byDay.map((n) => (running += n)).slice(1);
+
+  const top = Math.max(spent, planned) * 1.05;
+  const x = (day) => ((day - 1) / (days - 1)) * 100;
+  const y = (amount) => 100 - (amount / top) * 100;
+  const label = monthName(month, { month: "short" });
+
+  const readout = h("p", { class: "readout num", "aria-live": "polite" });
+  const dot = h("i", { class: "dot" });
+  const cursor = h("i", { class: "cursor" });
+  let day = end;
+  const show = (d) => {
+    day = Math.min(end, Math.max(1, d));
+    const total = totals[day - 1];
+    readout.replaceChildren(
+      h("b", {}, money(total)), ` spent by ${day} ${label}`,
+      h("span", { class: "muted" }, `${money(byDay[day])} on this day${planned ? `, ${Math.round((total / planned) * 100)}% of budget used` : ""}`));
+    dot.style.cssText = `left:${x(day)}%;top:${y(total)}%`;
+    cursor.style.left = `${x(day)}%`;
+  };
+
+  const art = document.createElement("template");
+  const points = totals.map((n, i) => `${x(i + 1).toFixed(2)},${y(n).toFixed(2)}`).join(" ");
+  art.innerHTML = `<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><polyline points="${points}"/></svg>`;
+
+  const pick = (e) => {
+    const box = plot.getBoundingClientRect();
+    show(Math.round(((e.clientX - box.left) / box.width) * (days - 1)) + 1);
+  };
+  const plot = h("div", {
+    class: "plot", tabindex: 0, role: "group",
+    "aria-label": `Running total for ${monthName(month)}. Use the left and right arrow keys to read each day.`,
+    onpointerdown: pick, onpointermove: pick,
+    onkeydown: (e) => {
+      const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+      if (step) { e.preventDefault(); show(day + step); }
+    },
+  },
+    planned > 0 && h("div", { class: "limit", style: `top:${y(planned)}%` }),
+    art.content.firstChild, cursor, dot);
+  show(end);
+
+  return chartCard("Spending through the month", readout, plot,
+    h("div", { class: "days num", "aria-hidden": "true" },
+      [1, 10, 20, days].map((d) => h("span", { style: `left:${x(d)}%` }, String(d)))),
+    planned > 0 && h("p", { class: "key small muted num" }, h("span", {}, h("i", { class: "k-limit" }), `Budget ${money(planned)}`)),
+    h("p", { class: "small muted" }, "Slide along the chart to see each day."));
+}
+
+// Categories ranked by how much of the month's spending they took.
+function shareChart(spent) {
+  if (!spent) return null;
+  const totals = {};
+  for (const t of transactions) {
+    const name = categories[t.categoryId]?.name || t.categoryName;
+    totals[name] = (totals[name] || 0) + t.amount;
+  }
+  const ranked = Object.entries(totals).sort((a, b) => b[1] - a[1]);
+  const percent = (n) => { const p = (n / spent) * 100; return p < 1 ? "<1%" : `${Math.round(p)}%`; };
+  return chartCard("Where the money went",
+    h("ol", { class: "shares" }, ranked.map(([name, n]) => h("li", {},
+      h("div", { class: "line small" }, h("span", {}, name), h("span", { class: "num" }, money(n), h("b", {}, percent(n)))),
+      h("div", { class: "share", "aria-hidden": "true" }, h("i", { style: `width:${(n / ranked[0][1]) * 100}%` }))))));
+}
+
+// Spent against budget for the last six months.
+function monthsChart() {
+  const title = "Compared with other months";
+  let list = historyMonths().map((m) => ({ m, ...pastMonths[`${budgetId}/${m}`] }));
+  if (list.some((x) => x.spent === undefined)) {
+    return chartCard(title, pastError
+      ? h("p", { class: "small muted" }, "Earlier months could not be loaded. ",
+          h("button", { class: "link", type: "button", onclick: () => { loadPastMonths(); render(); } }, "Try again"))
+      : h("p", { class: "small muted" }, "Loading earlier months…"));
+  }
+  const first = list.findIndex((x) => x.spent || x.planned);
+  list = first < 0 ? [] : list.slice(first);
+  if (list.length < 2) return chartCard(title, h("p", { class: "small muted" }, "Once a second month has data, the two are compared here."));
+
+  const top = Math.max(...list.map((x) => Math.max(x.spent, x.planned)));
+  const height = (n) => `${(n / top) * 100}%`;
+  return chartCard(title,
+    h("ul", { class: "months" }, list.map((x) => {
+      const over = x.spent > x.planned;
+      return h("li", {}, h("button", {
+        type: "button", "aria-current": x.m === month && "true",
+        "aria-label": `${monthName(x.m)}: spent ${money(x.spent)} of ${money(x.planned)}${over ? ", over budget" : ""}`,
+        onclick: () => { if (x.m !== month) { month = x.m; watchMonth(); } },
+      },
+        h("span", { class: "col" },
+          h("i", { class: over ? "is-over" : null, style: `height:${height(x.spent)}` }),
+          x.planned > 0 && h("u", { style: `bottom:${height(x.planned)}` })),
+        h("b", { class: "num" }, shortMoney(x.spent).slice(3)),
+        h("span", {}, monthName(x.m, { month: "short" }))));
+    })),
+    h("p", { class: "key small muted" },
+      h("span", {}, h("i", { class: "k-spent" }), "Spent"),
+      list.some((x) => x.spent > x.planned) && h("span", {}, h("i", { class: "k-over" }), "Over budget"),
+      h("span", {}, h("i", { class: "k-plan" }), "Budget")),
+    h("p", { class: "small muted" }, "Amounts in rupiah. Tap a month to open it."));
 }
 
 function transactionScreen() {
@@ -342,12 +516,31 @@ function profileScreen() {
         h("button", { class: "btn primary", type: "button", onclick: shareSheet }, "Share with someone"),
         others.length > 0 && h("button", { class: "btn", type: "button", onclick: sendLink }, "Send app link"))),
 
+    sizeSection(),
+
     h("div", { class: "section" },
       h("button", { class: "btn wide", type: "button", onclick: () => {
         if (!navigator.onLine) return toast("Connect to the internet before signing out, so nothing unsaved is lost.");
         store.signOut();
       } }, "Sign out")),
   ];
+}
+
+function sizeSection() {
+  const value = h("output", { class: "num", for: "size" }, `${savedSize()}%`);
+  const slider = h("input", {
+    id: "size", type: "range", min: SIZE_MIN, max: 100, step: 5, value: savedSize(),
+    oninput: () => { value.textContent = `${slider.value}%`; },
+    // Applied on release: resizing while dragging would move the slider away from the finger.
+    onchange: () => { localStorage.setItem("ui-size", slider.value); applySize(); },
+  });
+  return h("section", { class: "section" },
+    h("h2", {}, "Display"),
+    h("div", { class: "card size" },
+      h("div", { class: "pair" }, h("label", { for: "size" }, "Text and button size"), value),
+      slider,
+      h("div", { class: "pair small muted", "aria-hidden": "true" }, h("span", {}, "Smaller"), h("span", {}, "Normal")),
+      h("p", { class: "small muted" }, "Saved on this device only.")));
 }
 
 // ---------- Sheets ----------

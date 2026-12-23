@@ -54,6 +54,9 @@ export function createDemoStore() {
       Object.entries(data.transactions)
         .filter(([, t]) => t.budget === b && t.month === m)
         .map(([id, t]) => ({ id, ...t })))),
+    getSpent: async (b, m) => Object.values(data.transactions)
+      .filter((t) => t.budget === b && t.month === m)
+      .reduce((total, t) => total + t.amount, 0),
     addTransaction: (b, t) => change(() => {
       data.transactions[newId()] = {
         ...t, budget: b, createdByEmail: ME.email, createdByName: ME.name, createdAt: Date.now(),
