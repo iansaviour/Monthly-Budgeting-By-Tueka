@@ -1,0 +1,82 @@
+rules_version = '2';
+
+// Each person owns one budget, stored at budgets/{their user id}.
+// Anyone whose Google email is in memberEmails can read it and edit its
+// categories and transactions. Only the owner decides who is in that list.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+    function myEmail() {
+      return request.auth.token.email.lower();
+    }
+    function isOwner(budgetId) {
+      return signedIn() && request.auth.uid == budgetId;
+    }
+
+    match /budgets/{budgetId} {
+      function validBudget(d) {
+        return d.keys().hasOnly(['name', 'ownerEmail', 'ownerName', 'memberEmails', 'createdAt'])
+          && d.name is string && d.name.size() > 0 && d.name.size() <= 60
+          && d.ownerName is string && d.ownerName.size() <= 200
+          && d.ownerEmail == myEmail()
+          && d.memberEmails is list && d.memberEmails.size() <= 20
+          && myEmail() in d.memberEmails;
+      }
+      // A shared person may remove themselves, and change nothing else.
+      function isLeaving() {
+        return signedIn()
+          && myEmail() in resource.data.memberEmails
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberEmails'])
+          && request.resource.data.memberEmails.toSet()
+             == resource.data.memberEmails.toSet().difference([myEmail()].toSet());
+      }
+
+      allow get: if isOwner(budgetId) || (signedIn() && myEmail() in resource.data.memberEmails);
+      allow list: if signedIn() && myEmail() in resource.data.memberEmails;
+      allow create: if isOwner(budgetId) && validBudget(request.resource.data);
+      allow update: if (isOwner(budgetId) && validBudget(request.resource.data))
+                    || (!isOwner(budgetId) && isLeaving());
+      allow delete: if false;
+
+      function isMember() {
+        return signedIn()
+          && myEmail() in get(/databases/$(database)/documents/budgets/$(budgetId)).data.memberEmails;
+      }
+
+      match /months/{month} {
+        allow read: if isMember();
+        allow create, update: if isMember()
+          && month.matches('^[0-9]{4}-(0[1-9]|1[0-2])$')
+          && request.resource.data.keys().hasOnly(['categories'])
+          && request.resource.data.categories is map
+          && request.resource.data.categories.size() <= 100;
+        allow delete: if false;
+      }
+
+      match /transactions/{transactionId} {
+        function validTransaction(d) {
+          return d.keys().hasOnly(['month', 'date', 'categoryId', 'categoryName', 'description',
+                                   'amount', 'createdByEmail', 'createdByName', 'createdAt'])
+            && d.date is string && d.date.matches('^[0-9]{4}-(0[1-9]|1[0-2])-[0-3][0-9]$')
+            && d.month == d.date[0:7]
+            && d.categoryId is string && d.categoryId.size() <= 64
+            && d.categoryName is string && d.categoryName.size() <= 60
+            && d.description is string && d.description.size() <= 200
+            && d.amount is int && d.amount > 0 && d.amount <= 1000000000000;
+        }
+        allow read: if isMember();
+        allow create: if isMember()
+          && validTransaction(request.resource.data)
+          && request.resource.data.createdByEmail == myEmail();
+        allow update: if isMember()
+          && validTransaction(request.resource.data)
+          && request.resource.data.createdByEmail == resource.data.createdByEmail;
+        allow delete: if isMember();
+      }
+    }
+  }
+}
