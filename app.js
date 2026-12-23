@@ -32,6 +32,7 @@ const thisMonth = () => ymd(new Date()).slice(0, 7);
 const monthDate = (m) => new Date(+m.slice(0, 4), +m.slice(5) - 1, 1);
 const shiftMonth = (m, by) => { const d = monthDate(m); d.setMonth(d.getMonth() + by); return ymd(d).slice(0, 7); };
 const monthName = (m, opts = { month: "long", year: "numeric" }) => monthDate(m).toLocaleDateString("en-GB", opts);
+const longDate = (date) => new Date(`${date}T00:00`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 const lastDay = (m) => { const d = monthDate(m); d.setMonth(d.getMonth() + 1, 0); return ymd(d); };
 const sum = (list) => list.reduce((a, b) => a + b, 0);
 const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -344,7 +345,7 @@ function paceChart(spent, planned) {
   const top = Math.max(spent, planned) * 1.05;
   const x = (day) => ((day - 1) / (days - 1)) * 100;
   const y = (amount) => 100 - (amount / top) * 100;
-  const label = monthName(month, { month: "short" });
+  const label = monthName(month, { month: "long" });
 
   const readout = h("p", { class: "readout num", "aria-live": "polite" });
   const dot = h("i", { class: "dot" });
@@ -457,7 +458,7 @@ function transactionScreen() {
       h("p", {}, "Record what you spend and it is counted against its category.")),
     ...Object.entries(days).map(([date, list]) => h("section", {},
       h("h2", { class: "day num" },
-        h("span", {}, new Date(`${date}T00:00`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "short" })),
+        h("span", {}, longDate(date)),
         h("span", {}, money(sum(list.map((t) => t.amount))))),
       h("ul", { class: "list" }, list.map((t) => {
         const category = categories[t.categoryId];
@@ -573,6 +574,19 @@ function moneyInput(value) {
 }
 const moneyField = (label, input) => field(label, h("div", { class: "money" }, h("span", { "aria-hidden": "true" }, "Rp"), input));
 
+// Browsers always show their own short format in a date input, so the long date is
+// drawn on top of it. The real input stays underneath and still opens the calendar.
+function dateInput(props) {
+  const text = h("span", { "aria-hidden": "true" });
+  const show = () => { text.textContent = input.value ? longDate(input.value) : "Choose a date"; };
+  const input = h("input", {
+    type: "date", required: true, ...props, oninput: show,
+    onclick: () => { try { input.showPicker(); } catch { /* the browser opens it itself */ } },
+  });
+  show();
+  return { input, element: h("div", { class: "date" }, input, text, icon("M5 6h14v14H5zM5 10h14M9 3v4M15 3v4")) };
+}
+
 function confirmSheet(title, text, action, onConfirm) {
   openSheet(title,
     h("p", { class: "muted" }, text),
@@ -629,45 +643,123 @@ async function copyFrom(prev) {
   }
 }
 
+// A dropdown that filters while typing. Text that matches nothing can be added as a new category.
+function categoryPicker(t) {
+  let active = -1;
+  let options = [];
+  let newName = null; // set only when the person picks the "Add ... as a new category" row
+
+  const known = () => {
+    const list = sortedCategories().map(({ id, name }) => ({ id, name }));
+    // The category of an older transaction may have been deleted from this month.
+    if (t && !list.some((c) => c.id === t.categoryId || same(c.name, t.categoryName))) {
+      list.push({ id: t.categoryId, name: t.categoryName });
+    }
+    return list;
+  };
+  const input = h("input", {
+    id: "category", type: "text", role: "combobox", maxlength: 60, autocomplete: "off", placeholder: "Type or choose",
+    "aria-expanded": "false", "aria-controls": "category-list", "aria-autocomplete": "list",
+    value: t ? categories[t.categoryId]?.name || t.categoryName : "",
+    onfocus: () => { input.select(); open(); },
+    onclick: () => { if (list.hidden) open(); },
+    oninput: () => { newName = null; open(input.value); },
+    onblur: () => close(),
+    onkeydown: (e) => {
+      if (list.hidden) { if (e.key === "ArrowDown") { e.preventDefault(); open(); } return; }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const step = e.key === "ArrowDown" ? 1 : -1;
+        if (options.length) mark(active < 0 && step < 0 ? options.length - 1 : (active + step + options.length) % options.length);
+      } else if (e.key === "Enter" && options[active]) {
+        e.preventDefault();
+        choose(options[active]);
+      } else if (e.key === "Escape") {
+        e.preventDefault(); // closes the list, not the whole form
+        close();
+      }
+    },
+  });
+  // Keeps the cursor in the field, so a tap on a row is not lost when the list closes.
+  const list = h("ul", { id: "category-list", role: "listbox", "aria-label": "Categories", hidden: true, onmousedown: (e) => e.preventDefault() });
+
+  function open(typed = "") {
+    const text = typed.trim();
+    const all = known();
+    // Names starting with the text come first, then words starting with it, then the rest.
+    const rank = (c) => {
+      const at = ` ${c.name.toLowerCase()}`.indexOf(` ${text.toLowerCase()}`);
+      return at < 0 ? 2 : Math.min(at, 1);
+    };
+    options = all.filter((c) => c.name.toLowerCase().includes(text.toLowerCase()));
+    if (text) options.sort((x, y) => rank(x) - rank(y));
+    if (text && !all.some((c) => same(c.name, text))) options.push({ add: text });
+    list.replaceChildren(...options.map((o, i) => h("li", {
+      id: `category-${i}`, role: "option", "aria-selected": "false", class: o.add ? "add" : null, onclick: () => choose(o),
+    }, o.add ? `+ Add “${o.add}” as a new category` : o.name)));
+    if (!options.length) list.replaceChildren(h("li", { class: "hint" }, "Type a name to add your first category."));
+    list.scrollTop = 0;
+    list.hidden = false;
+    input.setAttribute("aria-expanded", "true");
+    mark(text && options.length ? 0 : -1);
+    // Waits for the phone keyboard to finish opening.
+    setTimeout(() => { if (!list.hidden) list.scrollIntoView({ block: "nearest" }); }, 300);
+  }
+  function close() {
+    list.hidden = true;
+    input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
+  }
+  function mark(i) {
+    active = i;
+    [...list.children].forEach((li, n) => { if (options.length) li.setAttribute("aria-selected", String(n === i)); });
+    if (i < 0) return input.removeAttribute("aria-activedescendant");
+    input.setAttribute("aria-activedescendant", `category-${i}`);
+    list.children[i].scrollIntoView({ block: "nearest" });
+  }
+  function choose(o) {
+    input.value = o.add || o.name;
+    newName = o.add || null;
+    close();
+  }
+
+  return {
+    input,
+    element: h("div", { class: "field picker" }, h("label", { for: "category" }, "Category"),
+      h("div", { class: "picker-box" }, input, icon("M6 9l6 6 6-6"), list)),
+    // { id, name }, { name } for a new category, or null when the text is not a choice yet
+    value() {
+      const text = input.value.trim();
+      return known().find((c) => same(c.name, text)) || (newName && same(newName, text) ? { name: newName } : null);
+    },
+  };
+}
+
 function transactionSheet(t) {
   const [b, m] = [budgetId, month];
-  const list = sortedCategories();
   const today = ymd(new Date());
   const defaultDate = today.startsWith(m) ? today : m < today ? lastDay(m) : `${m}-01`;
-  let chosen = t?.categoryId ?? (list.length ? null : "new");
 
+  const picker = categoryPicker(t);
   const amount = moneyInput(t?.amount);
   const description = h("input", { type: "text", maxlength: 200, autocomplete: "off", placeholder: "Chitato", value: t?.description || "" });
-  const date = h("input", { type: "date", min: `${m}-01`, max: lastDay(m), required: true, value: t?.date || defaultDate });
-  const newName = h("input", { type: "text", maxlength: 60, autocomplete: "off", placeholder: "Snack" });
-  const newField = field("New category name", newName);
-  newField.hidden = chosen !== "new";
+  const date = dateInput({ min: `${m}-01`, max: lastDay(m), value: t?.date || defaultDate });
   const error = h("p", { class: "error", role: "alert" });
-
-  const chip = (id, label) => h("label", { class: "chip" },
-    h("input", { type: "radio", name: "category", value: id, checked: chosen === id, onchange: () => {
-      chosen = id;
-      newField.hidden = id !== "new";
-      if (id === "new") newName.focus();
-    } }),
-    h("span", {}, label));
 
   openSheet(t ? "Edit transaction" : "Add transaction", h("form", {
     onsubmit: (e) => {
       e.preventDefault();
       if (!amount.amount()) { error.textContent = "Enter an amount."; return amount.focus(); }
-      if (!chosen) { error.textContent = "Choose a category."; return; }
-      let categoryId = chosen;
-      let categoryName = categories[chosen]?.name || t?.categoryName || list.find((c) => c.id === chosen)?.name;
-      if (chosen === "new") {
-        categoryName = newName.value.trim();
-        if (!categoryName) { error.textContent = "Enter a name for the new category."; return newName.focus(); }
-        const existing = sortedCategories().find((c) => same(c.name, categoryName));
-        categoryId = existing?.id || store.newId();
-        if (!existing) save(store.saveCategories(b, m, { [categoryId]: { name: categoryName, amount: 0, order: nextOrder() } }));
+      const category = picker.value();
+      if (!category) {
+        error.textContent = picker.input.value.trim() ? "Pick a category from the list, or add it as a new one." : "Choose a category.";
+        return picker.input.focus();
       }
+      const categoryName = category.name;
+      const categoryId = category.id || store.newId();
+      if (!category.id) save(store.saveCategories(b, m, { [categoryId]: { name: categoryName, amount: 0, order: nextOrder() } }));
       const data = {
-        month: m, date: date.value, categoryId, categoryName,
+        month: m, date: date.input.value, categoryId, categoryName,
         description: description.value.trim(), amount: amount.amount(),
       };
       save(t ? store.updateTransaction(b, t.id, data) : store.addTransaction(b, data));
@@ -675,14 +767,9 @@ function transactionSheet(t) {
     },
   },
     moneyField("Amount", amount),
-    h("fieldset", { class: "field" }, h("legend", {}, "Category"),
-      h("div", { class: "chips" },
-        list.map((c) => chip(c.id, c.name)),
-        t && !categories[t.categoryId] && chip(t.categoryId, t.categoryName),
-        chip("new", "+ New category"))),
-    newField,
+    picker.element,
     field("Description (optional)", description),
-    field("Date", date),
+    field("Date", date.element),
     error,
     h("button", { class: "btn primary wide" }, t ? "Save changes" : "Add transaction"),
     t && h("button", { class: "link danger", type: "button", onclick: () =>
