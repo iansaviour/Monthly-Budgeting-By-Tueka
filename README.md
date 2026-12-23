@@ -25,6 +25,14 @@ There is nothing to build or install.
 4. Back in Firebase: **Authentication** > **Settings** > **Authorized domains** > add `YOUR-NAME.github.io`.
    Sign-in fails until this is done.
 
+## Install on a phone
+
+- **iPhone**: open the site in Safari > **Share** > **Add to Home Screen**.
+- **Android**: open the site in Chrome > menu (⋮) > **Add to Home screen** > **Install**.
+
+It then opens full screen from its own icon, and also without a connection. On iPhone the installed app keeps its own
+sign-in, so sign in once more there. New versions pushed to GitHub show up the next time the app is opened.
+
 ## Sharing
 
 Profile > **Share with someone**, then enter the email of their Google account. The app does not send an email,
@@ -43,6 +51,8 @@ To run it on a computer, serve the folder over HTTP (opening `index.html` as a f
 | File | Purpose |
 | --- | --- |
 | `index.html`, `styles.css`, `icon.svg` | Page and design |
+| `manifest.webmanifest`, `icon-*.png` | Name and icons of the installed app |
+| `sw.js` | Lets the installed app open offline |
 | `app.js` | Screens and forms |
 | `store-firebase.js` | Google sign-in and Firestore |
 | `store-demo.js` | Demo storage |

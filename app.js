@@ -858,6 +858,9 @@ async function start() {
   store.onUser(onUser);
 }
 
+// For opening the installed app offline; the site works the same without it.
+navigator.serviceWorker?.register("sw.js").catch((e) => console.warn("Offline use is not available", e));
+
 start().catch((e) => {
   console.error(e);
   $("screen").replaceChildren(h("p", { class: "loading" }, "The app could not start. Check your connection and reload the page."));

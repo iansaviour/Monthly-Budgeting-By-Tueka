@@ -55,7 +55,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round
   max-width: 520px;
   min-height: calc(100dvh / var(--ui));
   margin: 0 auto;
-  padding: 12px 20px calc(var(--nav-h) + var(--safe-b) + 92px);
+  padding: calc(12px + env(safe-area-inset-top, 0px)) 20px calc(var(--nav-h) + var(--safe-b) + 92px);
 }
 .loading { padding: 40vh 0 0; text-align: center; color: var(--muted); }
 
