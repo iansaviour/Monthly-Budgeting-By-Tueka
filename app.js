@@ -178,7 +178,7 @@ function welcomeScreen() {
 
   return h("div", { class: "welcome" },
     h("img", { src: "icon.svg", alt: "" }),
-    h("h1", {}, "Your monthly budget"),
+    h("h1", {}, h("span", {}, "Your monthly "), h("span", { class: "accent" }, "budget.")),
     h("p", { class: "muted" }, "Set an amount for each category, record what you spend, and share it with the people you budget with."),
     button, error,
     store.demo && h("p", { class: "small muted" }, "Demo mode: data stays in this browser only. Google sign-in and sharing start working once firebase-config.js is filled in."));
@@ -235,7 +235,7 @@ function homeScreen() {
     monthHeader(),
     h("section", { class: "summary" },
       h("p", { class: "muted" }, left < 0 ? "Over budget by" : "Left to spend"),
-      h("p", { class: `big num${left < 0 ? " over" : ""}` }, money(Math.abs(left))),
+      h("p", { class: `big num${left < 0 ? " over" : ""}` }, h("span", { class: "accent" }, "Rp "), Math.abs(left).toLocaleString("id-ID")),
       bar(spent, planned),
       h("div", { class: "pair num" },
         h("p", {}, h("span", { class: "small muted" }, "Actual"), h("b", {}, money(spent))),
@@ -306,7 +306,7 @@ function profileScreen() {
   const others = b.memberEmails.filter((e) => e !== b.ownerEmail);
   return [
     h("header", { class: "row", style: "padding:20px 0" },
-      user.photo ? h("img", { class: "tile", src: user.photo, alt: "", referrerpolicy: "no-referrer" }) : tile({ order: 1 }, user.name || "?"),
+      user.photo ? h("img", { class: "tile", src: user.photo, alt: "", referrerpolicy: "no-referrer" }) : tile({ order: 0 }, user.name || "?"),
       h("div", { class: "grow" },
         h("h1", { class: "name", style: "font-size:19px" }, user.name),
         h("p", { class: "small muted", style: "overflow-wrap:anywhere" }, user.email))),
