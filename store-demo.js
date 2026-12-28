@@ -23,6 +23,8 @@ export function createDemoStore() {
     return result;
   };
   const newId = () => Math.random().toString(36).slice(2, 12);
+  const between = (b, from, to) => Object.entries(data.transactions)
+    .filter(([, t]) => t.budget === b && t.date >= from && t.date <= to);
   const month = (b, m) => data.months[`${b}/${m}`] || {};
 
   return {
@@ -34,6 +36,7 @@ export function createDemoStore() {
     ensureOwnBudget: async () => {},
     watchBudgets: (cb) => watch(() => cb(Object.entries(data.budgets).map(([id, b]) => ({ id, ...b })))),
     renameBudget: (b, name) => change(() => { data.budgets[b].name = name; }),
+    setStartDay: (b, startDay) => change(() => { data.budgets[b].startDay = startDay; }),
     share: (b, email) => change(() => {
       const list = data.budgets[b].memberEmails;
       if (!list.includes(email)) list.push(email);
@@ -50,13 +53,8 @@ export function createDemoStore() {
     }),
     deleteCategory: (b, m, id) => change(() => { delete month(b, m)[id]; }),
 
-    watchTransactions: (b, m, cb) => watch(() => cb(
-      Object.entries(data.transactions)
-        .filter(([, t]) => t.budget === b && t.month === m)
-        .map(([id, t]) => ({ id, ...t })))),
-    getSpent: async (b, m) => Object.values(data.transactions)
-      .filter((t) => t.budget === b && t.month === m)
-      .reduce((total, t) => total + t.amount, 0),
+    watchTransactions: (b, from, to, cb) => watch(() => cb(between(b, from, to).map(([id, t]) => ({ id, ...t })))),
+    getSpent: async (b, from, to) => between(b, from, to).reduce((total, [, t]) => total + t.amount, 0),
     addTransaction: (b, t) => change(() => {
       data.transactions[newId()] = {
         ...t, budget: b, createdByEmail: ME.email, createdByName: ME.name, createdAt: Date.now(),

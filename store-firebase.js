@@ -1,6 +1,6 @@
 // Data layer: Google sign-in + Firestore.
 //
-// budgets/{ownerUid}                       name, ownerEmail, ownerName, memberEmails[]
+// budgets/{ownerUid}                       name, ownerEmail, ownerName, memberEmails[], startDay (1 when missing)
 // budgets/{ownerUid}/months/{YYYY-MM}      categories: { id: { name, amount, order } }
 // budgets/{ownerUid}/transactions/{id}     month, date, categoryId, categoryName, description, amount, createdBy…
 
@@ -29,6 +29,7 @@ export function createFirebaseStore(config, { emulator = false } = {}) {
   const budgetRef = (b) => doc(db, "budgets", b);
   const monthRef = (b, m) => doc(db, "budgets", b, "months", m);
   const txCol = (b) => collection(db, "budgets", b, "transactions");
+  const between = (b, from, to) => query(txCol(b), where("date", ">=", from), where("date", "<=", to));
 
   async function ensureOwnBudget() {
     const ref = budgetRef(me.uid);
@@ -83,6 +84,7 @@ export function createFirebaseStore(config, { emulator = false } = {}) {
         .filter((b) => b.createdAt)), onError);
     },
     renameBudget: (b, name) => updateDoc(budgetRef(b), { name }),
+    setStartDay: (b, startDay) => updateDoc(budgetRef(b), { startDay }),
     share: (b, email) => updateDoc(budgetRef(b), { memberEmails: arrayUnion(email) }),
     unshare: (b, email) => updateDoc(budgetRef(b), { memberEmails: arrayRemove(email) }),
 
@@ -97,16 +99,15 @@ export function createFirebaseStore(config, { emulator = false } = {}) {
     saveCategories: (b, m, categories) => setDoc(monthRef(b, m), { categories }, { merge: true }),
     deleteCategory: (b, m, id) => updateDoc(monthRef(b, m), new FieldPath("categories", id), deleteField()),
 
-    watchTransactions(b, m, cb, onError) {
-      const q = query(txCol(b), where("month", "==", m));
-      return onSnapshot(q, (s) => cb(s.docs.map((d) => {
+    watchTransactions(b, from, to, cb, onError) {
+      return onSnapshot(between(b, from, to), (s) => cb(s.docs.map((d) => {
         const t = d.data({ serverTimestamps: "estimate" });
         return { id: d.id, ...t, createdAt: t.createdAt?.toMillis?.() || 0 };
       })), onError);
     },
     // Asks the server, so being offline is an error and not a total that is too low.
-    async getSpent(b, m) {
-      const s = await getDocsFromServer(query(txCol(b), where("month", "==", m)));
+    async getSpent(b, from, to) {
+      const s = await getDocsFromServer(between(b, from, to));
       return s.docs.reduce((total, d) => total + d.data().amount, 0);
     },
     addTransaction: (b, t) => addDoc(txCol(b), {

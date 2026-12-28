@@ -39,6 +39,13 @@ Profile > **Share with someone**, then enter the email of their Google account. 
 so use **Send app link** to tell them. They see the budget after signing in, and can add or change its categories and
 transactions. Only the owner can rename the budget or change who has access.
 
+## Month start day
+
+Profile > **Month starts on**. With the 26th, December runs from 26 November to 25 December. It is a setting of each
+budget, only the owner can change it, and every transaction counts in the month its date falls in.
+
+If saving it is refused, the rules in Firebase are from an older version: publish `firestore.rules` again (step 1.4).
+
 ## Demo mode
 
 Until `firebase-config.js` is filled in, the site runs as a demo that keeps data in the browser only.

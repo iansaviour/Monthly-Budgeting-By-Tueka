@@ -28,12 +28,12 @@ const GOOGLE_LOGO = `<svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA
 const money = (n) => `${n < 0 ? "-" : ""}Rp ${Math.abs(n).toLocaleString("id-ID")}`;
 const pad = (n) => String(n).padStart(2, "0");
 const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-const thisMonth = () => ymd(new Date()).slice(0, 7);
 const monthDate = (m) => new Date(+m.slice(0, 4), +m.slice(5) - 1, 1);
 const shiftMonth = (m, by) => { const d = monthDate(m); d.setMonth(d.getMonth() + by); return ymd(d).slice(0, 7); };
 const monthName = (m, opts = { month: "long", year: "numeric" }) => monthDate(m).toLocaleDateString("en-GB", opts);
 const longDate = (date) => new Date(`${date}T00:00`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 const lastDay = (m) => { const d = monthDate(m); d.setMonth(d.getMonth() + 1, 0); return ymd(d); };
+const shortDate = (date) => new Date(`${date}T00:00`).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 const sum = (list) => list.reduce((a, b) => a + b, 0);
 const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
@@ -47,11 +47,11 @@ function toast(text) {
 
 // Writes show on screen at once and sync in the background (also after being offline),
 // so callers don't wait for them. Only failures are reported.
-function save(promise) {
+function save(promise, denied = "Not saved. You no longer have access to this budget.") {
   promise.catch((e) => {
     console.error(e);
     toast(e.code === "permission-denied"
-      ? "Not saved. You no longer have access to this budget."
+      ? denied
       : "Not saved. Please try again.");
   });
 }
@@ -68,7 +68,8 @@ let store;
 let user;               // undefined = still checking, null = signed out
 let budgets = null;
 let budgetId = null;
-let month = thisMonth();
+let startDay = 1;       // the day a month starts in the budget on screen
+let month = null;       // the month on screen, set when a budget opens
 let categories = null;  // { id: { name, amount, order } }
 let transactions = null;
 let analysisOpen = false;
@@ -80,9 +81,24 @@ let stopMonth = () => {};
 
 const budget = () => budgets?.find((b) => b.id === budgetId);
 const isOwner = () => budgetId === user.uid;
-const sortedCategories = () =>
-  Object.entries(categories || {}).map(([id, c]) => ({ id, ...c }))
+
+// With start day 26, December runs from 26 November to 25 December: a month is
+// named after the calendar month it ends in. Transactions only store their date,
+// so changing the start day regroups them without rewriting anything.
+const monthStart = (m, start = startDay) => (start > 1 ? `${shiftMonth(m, -1)}-${pad(start)}` : `${m}-01`);
+const monthEnd = (m, start = startDay) => (start > 1 ? `${m}-${pad(start - 1)}` : lastDay(m));
+const monthOf = (date) => (startDay > 1 && +date.slice(8) >= startDay ? shiftMonth(date.slice(0, 7), 1) : date.slice(0, 7));
+const monthRange = (m, start) => `${shortDate(monthStart(m, start))} – ${shortDate(monthEnd(m, start))}`;
+const thisMonth = () => monthOf(ymd(new Date()));
+
+const sortedCategories = (from = categories) =>
+  Object.entries(from || {}).map(([id, c]) => ({ id, ...c }))
     .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+// By name too: a transaction can fall in a month where its category was added separately.
+const categoryOf = (t) => {
+  const list = sortedCategories();
+  return list.find((c) => c.id === t.categoryId) || list.find((c) => same(c.name, t.categoryName));
+};
 
 function onUser(next) {
   if (user !== undefined && user?.uid === next?.uid) return;
@@ -108,14 +124,19 @@ function loadBudgets() {
     budgets = list.sort((a, b) => (b.id === user.uid) - (a.id === user.uid) || a.name.localeCompare(b.name));
     const wanted = budgetId || localStorage.getItem("budget-id");
     const pick = budgets.find((b) => b.id === wanted) || budgets[0];
-    if (pick && pick.id !== budgetId) selectBudget(pick.id);
+    if (pick && (pick.id !== budgetId || (pick.startDay || 1) !== startDay)) selectBudget(pick.id);
     else render();
   }, fail);
   store.ensureOwnBudget().catch((e) => { if (!budgets?.length) fail(e); });
 }
 
+// Also runs when the start day of the open budget changes.
 function selectBudget(id) {
+  const showsNow = !month || month === thisMonth();
   budgetId = id;
+  startDay = budget().startDay || 1;
+  if (showsNow) month = thisMonth();
+  pastMonths = {};
   localStorage.setItem("budget-id", id);
   watchMonth();
 }
@@ -129,7 +150,7 @@ function watchMonth() {
     if (e.code !== "permission-denied") toast("This month could not be loaded.");
   };
   const a = store.watchMonth(budgetId, month, (c) => { categories = c; render(); }, fail);
-  const b = store.watchTransactions(budgetId, month, (t) => { transactions = t; render(); }, fail);
+  const b = store.watchTransactions(budgetId, monthStart(month), monthEnd(month), (t) => { transactions = t; render(); }, fail);
   stopMonth = () => { a(); b(); };
   if (analysisOpen) loadPastMonths();
   render();
@@ -206,7 +227,9 @@ function errorScreen() {
 function monthHeader() {
   return h("header", { class: "month" },
     h("button", { class: "icon-btn", type: "button", "aria-label": "Previous month", onclick: () => goMonth(-1) }, icon("M15 5l-7 7 7 7")),
-    h("h1", {}, monthName(month), budgets.length > 1 && h("small", {}, budget().name)),
+    h("h1", {}, monthName(month),
+      startDay > 1 && h("small", { class: "num" }, monthRange(month)),
+      budgets.length > 1 && h("small", {}, budget().name)),
     h("button", { class: "icon-btn", type: "button", "aria-label": "Next month", onclick: () => goMonth(1) }, icon("M9 5l7 7-7 7")));
 }
 
@@ -226,16 +249,16 @@ function homeScreen() {
 
   const list = sortedCategories();
   const spentBy = {};
-  for (const t of transactions) spentBy[t.categoryId] = (spentBy[t.categoryId] || 0) + t.amount;
+  // Spending whose category is not in this month still counts, so show it.
+  const orphans = {};
+  for (const t of transactions) {
+    const id = categoryOf(t)?.id;
+    if (id) spentBy[id] = (spentBy[id] || 0) + t.amount;
+    else orphans[t.categoryName] = (orphans[t.categoryName] || 0) + t.amount;
+  }
   const planned = sum(list.map((c) => c.amount));
   const spent = sum(transactions.map((t) => t.amount));
   const left = planned - spent;
-
-  // Spending whose category was removed from this month still counts, so show it.
-  const orphans = {};
-  for (const t of transactions) {
-    if (!categories[t.categoryId]) orphans[t.categoryName] = (orphans[t.categoryName] || 0) + t.amount;
-  }
 
   const prev = shiftMonth(month, -1);
   const actions = h("div", { class: "actions" },
@@ -311,7 +334,7 @@ async function loadPastMonths() {
   pastError = false;
   try {
     await Promise.all(wanted.map(async (m) => {
-      const [plan, spent] = await Promise.all([store.getMonth(b, m), store.getSpent(b, m)]);
+      const [plan, spent] = await Promise.all([store.getMonth(b, m), store.getSpent(b, monthStart(m), monthEnd(m))]);
       cache[`${b}/${m}`] = { spent, planned: sum(Object.values(plan).map((c) => c.amount)) };
     }));
   } catch (e) {
@@ -332,20 +355,23 @@ const chartCard = (title, ...body) => h("section", { class: "card" }, h("h2", {}
 // Running total by day, against the month's budget.
 function paceChart(spent, planned) {
   if (!spent) return chartCard("Spending through the month", h("p", { class: "small muted" }, "Nothing spent this month yet."));
-  const days = +lastDay(month).slice(8);
-  const today = ymd(new Date());
-  const lastSpent = Math.max(...transactions.map((t) => +t.date.slice(8)));
-  const end = month < thisMonth() ? days : month === thisMonth() ? Math.max(+today.slice(8), lastSpent) : lastSpent;
+  // Days are counted from the start of the month, which is not always the 1st.
+  const from = Date.parse(monthStart(month));
+  const dayOf = (date) => Math.round((Date.parse(date) - from) / 864e5) + 1;
+  const dateAt = (n) => new Date(from + (n - 1) * 864e5).toISOString().slice(0, 10);
+  const days = dayOf(monthEnd(month));
+  const lastSpent = Math.max(...transactions.map((t) => dayOf(t.date)));
+  const end = month < thisMonth() ? days : month === thisMonth() ? Math.max(dayOf(ymd(new Date())), lastSpent) : lastSpent;
 
   const byDay = Array(end + 1).fill(0);
-  for (const t of transactions) byDay[+t.date.slice(8)] += t.amount;
+  for (const t of transactions) byDay[dayOf(t.date)] += t.amount;
   let running = 0;
   const totals = byDay.map((n) => (running += n)).slice(1);
 
   const top = Math.max(spent, planned) * 1.05;
   const x = (day) => ((day - 1) / (days - 1)) * 100;
   const y = (amount) => 100 - (amount / top) * 100;
-  const label = monthName(month, { month: "long" });
+  const label = (n) => new Date(`${dateAt(n)}T00:00`).toLocaleDateString("en-GB", { day: "numeric", month: "long" });
 
   const readout = h("p", { class: "readout num", "aria-live": "polite" });
   const dot = h("i", { class: "dot" });
@@ -355,7 +381,7 @@ function paceChart(spent, planned) {
     day = Math.min(end, Math.max(1, d));
     const total = totals[day - 1];
     readout.replaceChildren(
-      h("b", {}, money(total)), ` spent by ${day} ${label}`,
+      h("b", {}, money(total)), ` spent by ${label(day)}`,
       h("span", { class: "muted" }, `${money(byDay[day])} on this day${planned ? `, ${Math.round((total / planned) * 100)}% of budget used` : ""}`));
     dot.style.cssText = `left:${x(day)}%;top:${y(total)}%`;
     cursor.style.left = `${x(day)}%`;
@@ -384,7 +410,7 @@ function paceChart(spent, planned) {
 
   return chartCard("Spending through the month", readout, plot,
     h("div", { class: "days num", "aria-hidden": "true" },
-      [1, 10, 20, days].map((d) => h("span", { style: `left:${x(d)}%` }, String(d)))),
+      [1, 10, 20, days].map((d) => h("span", { style: `left:${x(d)}%` }, String(+dateAt(d).slice(8))))),
     planned > 0 && h("p", { class: "key small muted num" }, h("span", {}, h("i", { class: "k-limit" }), `Budget ${money(planned)}`)),
     h("p", { class: "small muted" }, "Slide along the chart to see each day."));
 }
@@ -394,7 +420,7 @@ function shareChart(spent) {
   if (!spent) return null;
   const totals = {};
   for (const t of transactions) {
-    const name = categories[t.categoryId]?.name || t.categoryName;
+    const name = categoryOf(t)?.name || t.categoryName;
     totals[name] = (totals[name] || 0) + t.amount;
   }
   const ranked = Object.entries(totals).sort((a, b) => b[1] - a[1]);
@@ -461,7 +487,7 @@ function transactionScreen() {
         h("span", {}, longDate(date)),
         h("span", {}, money(sum(list.map((t) => t.amount))))),
       h("ul", { class: "list" }, list.map((t) => {
-        const category = categories[t.categoryId];
+        const category = categoryOf(t);
         const name = category?.name || t.categoryName;
         const who = shared && (t.createdByEmail === user.email ? "you" : t.createdByName || t.createdByEmail);
         const details = [t.description && name, who && `by ${who}`].filter(Boolean).join(", ");
@@ -501,6 +527,11 @@ function profileScreen() {
         h("li", {}, h("div", { class: "row" },
           h("span", { class: "grow" }, h("span", { class: "small muted" }, "Name"), h("br"), h("span", { class: "name" }, b.name)),
           isOwner() && h("button", { class: "link", type: "button", onclick: renameSheet }, "Rename"))),
+        h("li", {}, h("div", { class: "row" },
+          h("span", { class: "grow" }, h("span", { class: "small muted" }, "Month starts on"), h("br"),
+            h("span", { class: "name" }, startDayName(startDay)), h("br"),
+            h("span", { class: "small muted num" }, `${monthName(thisMonth())}: ${monthRange(thisMonth())}`)),
+          isOwner() && h("button", { class: "link", type: "button", "aria-label": "Change the day a month starts", onclick: startDaySheet }, "Change"))),
         !isOwner() && h("li", {}, h("div", { class: "row" },
           h("span", { class: "grow" }, h("span", { class: "small muted" }, "Owner"), h("br"),
             h("span", { class: "name" }, b.ownerName || b.ownerEmail)),
@@ -595,7 +626,7 @@ function confirmSheet(title, text, action, onConfirm) {
       h("button", { class: "btn danger", type: "button", onclick: () => { closeSheet(); onConfirm(); } }, action)));
 }
 
-const nextOrder = () => Math.max(-1, ...sortedCategories().map((c) => c.order || 0)) + 1;
+const nextOrder = (from) => Math.max(-1, ...sortedCategories(from).map((c) => c.order || 0)) + 1;
 const nameTaken = (name, exceptId) => sortedCategories().some((c) => c.id !== exceptId && same(c.name, name));
 
 function categorySheet(category) {
@@ -644,23 +675,25 @@ async function copyFrom(prev) {
 }
 
 // A dropdown that filters while typing. Text that matches nothing can be added as a new category.
-function categoryPicker(t) {
+// plan() gives the categories of the month the transaction falls in.
+function categoryPicker(t, plan) {
   let active = -1;
   let options = [];
   let newName = null; // set only when the person picks the "Add ... as a new category" row
 
   const known = () => {
-    const list = sortedCategories().map(({ id, name }) => ({ id, name }));
+    const list = [];
+    const add = ({ id, name }) => { if (!list.some((c) => c.id === id || same(c.name, name))) list.push({ id, name }); };
+    sortedCategories(plan()).forEach(add);
+    sortedCategories().forEach(add); // the month on screen, when the date is in another one
     // The category of an older transaction may have been deleted from this month.
-    if (t && !list.some((c) => c.id === t.categoryId || same(c.name, t.categoryName))) {
-      list.push({ id: t.categoryId, name: t.categoryName });
-    }
+    if (t) add({ id: t.categoryId, name: t.categoryName });
     return list;
   };
   const input = h("input", {
     id: "category", type: "text", role: "combobox", maxlength: 60, autocomplete: "off", placeholder: "Type or choose",
     "aria-expanded": "false", "aria-controls": "category-list", "aria-autocomplete": "list",
-    value: t ? categories[t.categoryId]?.name || t.categoryName : "",
+    value: t ? categoryOf(t)?.name || t.categoryName : "",
     onfocus: () => { input.select(); open(); },
     onclick: () => { if (list.hidden) open(); },
     oninput: () => { newName = null; open(input.value); },
@@ -738,12 +771,32 @@ function categoryPicker(t) {
 function transactionSheet(t) {
   const [b, m] = [budgetId, month];
   const today = ymd(new Date());
-  const defaultDate = today.startsWith(m) ? today : m < today ? lastDay(m) : `${m}-01`;
+  const defaultDate = monthOf(today) === m ? today : m < monthOf(today) ? monthEnd(m) : monthStart(m);
 
-  const picker = categoryPicker(t);
+  // The date decides which month a transaction counts in, whatever month is on screen.
+  let target = m;
+  let plan = categories;
+  const note = h("p", { class: "small muted", "aria-live": "polite" });
+  function detectMonth() {
+    const next = date.input.value ? monthOf(date.input.value) : m;
+    note.hidden = !date.input.value || (startDay === 1 && next === m);
+    note.classList.toggle("moved", next !== m);
+    note.textContent = `Counts in ${monthName(next)} (${monthRange(next)})${next === m ? "." : `, not ${monthName(m)}.`}`;
+    if (next === target) return;
+    target = next;
+    plan = next === m ? categories : {};
+    if (next !== m) {
+      store.getMonth(b, next).then((c) => { if (target === next) plan = c; })
+        .catch((e) => console.warn("Categories of the other month not loaded", e));
+    }
+  }
+
+  const picker = categoryPicker(t, () => plan);
   const amount = moneyInput(t?.amount);
   const description = h("input", { type: "text", maxlength: 200, autocomplete: "off", placeholder: "Chitato", value: t?.description || "" });
-  const date = dateInput({ min: `${m}-01`, max: lastDay(m), value: t?.date || defaultDate });
+  const date = dateInput({ min: "2000-01-01", max: "2099-12-31", value: t?.date || defaultDate });
+  date.input.addEventListener("input", detectMonth);
+  detectMonth();
   const error = h("p", { class: "error", role: "alert" });
 
   openSheet(t ? "Edit transaction" : "Add transaction", h("form", {
@@ -757,19 +810,21 @@ function transactionSheet(t) {
       }
       const categoryName = category.name;
       const categoryId = category.id || store.newId();
-      if (!category.id) save(store.saveCategories(b, m, { [categoryId]: { name: categoryName, amount: 0, order: nextOrder() } }));
+      if (!category.id) save(store.saveCategories(b, target, { [categoryId]: { name: categoryName, amount: 0, order: nextOrder(plan) } }));
       const data = {
-        month: m, date: date.input.value, categoryId, categoryName,
+        month: date.input.value.slice(0, 7), date: date.input.value, categoryId, categoryName,
         description: description.value.trim(), amount: amount.amount(),
       };
       save(t ? store.updateTransaction(b, t.id, data) : store.addTransaction(b, data));
       closeSheet();
+      if (target !== m) toast(`Saved in ${monthName(target)}.`);
     },
   },
     moneyField("Amount", amount),
     picker.element,
     field("Description (optional)", description),
     field("Date", date.element),
+    note,
     error,
     h("button", { class: "btn primary wide" }, t ? "Save changes" : "Add transaction"),
     t && h("button", { class: "link danger", type: "button", onclick: () =>
@@ -787,6 +842,33 @@ function renameSheet() {
     save(store.renameBudget(b, name.value.trim()));
     closeSheet();
   } }, field("Budget name", name), h("button", { class: "btn primary wide" }, "Save name")));
+}
+
+const startDayName = (day) => {
+  const end = { 1: "st", 2: "nd", 3: "rd" }[day > 10 && day < 14 ? 0 : day % 10] || "th";
+  return day > 1 ? `${day}${end} of the month before` : "1st";
+};
+
+function startDaySheet() {
+  const b = budgetId;
+  const preview = h("p", { class: "small muted", "aria-live": "polite" });
+  const show = () => {
+    const m = ymd(new Date()).slice(0, 7);
+    preview.textContent = `${monthName(m)} would run from ${longDate(monthStart(m, +day.value))} to ${longDate(monthEnd(m, +day.value))}.`;
+  };
+  // Stops at 28, the last day every month has.
+  const day = h("select", { onchange: show }, Array.from({ length: 28 }, (_, i) =>
+    h("option", { value: i + 1, selected: i + 1 === startDay }, startDayName(i + 1))));
+  show();
+  openSheet("Month starts on", h("form", { onsubmit: (e) => {
+    e.preventDefault();
+    save(store.setStartDay(b, +day.value), "Not saved. The rules in Firebase need updating first, see the README.");
+    closeSheet();
+  } },
+    field("First day", day),
+    preview,
+    h("p", { class: "small muted" }, "Applies to every month and to everyone who shares this budget. Transactions move to the month their date falls in. Nothing is deleted, and you can change it back."),
+    h("button", { class: "btn primary wide" }, "Save")));
 }
 
 function shareSheet() {

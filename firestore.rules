@@ -19,7 +19,8 @@ service cloud.firestore {
 
     match /budgets/{budgetId} {
       function validBudget(d) {
-        return d.keys().hasOnly(['name', 'ownerEmail', 'ownerName', 'memberEmails', 'createdAt'])
+        return d.keys().hasOnly(['name', 'ownerEmail', 'ownerName', 'memberEmails', 'createdAt', 'startDay'])
+          && (!('startDay' in d) || (d.startDay is int && d.startDay >= 1 && d.startDay <= 28))
           && d.name is string && d.name.size() > 0 && d.name.size() <= 60
           && d.ownerName is string && d.ownerName.size() <= 200
           && d.ownerEmail == myEmail()
